@@ -162,7 +162,7 @@ class FeaturedShopsView(APIView):
             limit = 6
 
         counts = dict(
-            OrderItem.objects.exclude(status="cancelled")
+            OrderItem.objects.exclude(status__in=["cancelled", "refunded"])
             .values("shop_id")
             .annotate(n=Count("id"))
             .values_list("shop_id", "n")

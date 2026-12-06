@@ -10,7 +10,7 @@ django-allauth==65.3.1
 requests==2.32.3
 cryptography==43.0.3
 celery==5.4.0
-redis==5.2.0
+redis==6.2.0
 Pillow==11.0.0
 # new 
 djangorestframework>=3.14.0
