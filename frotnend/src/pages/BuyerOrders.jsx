@@ -6,9 +6,11 @@ function StatusBadge({ status }) {
   const styles = {
     pending: "bg-amber-50 text-amber-800",
     confirmed: "bg-blue-50 text-blue-800",
+    packed: "bg-sky-50 text-sky-800",
     shipped: "bg-indigo-50 text-indigo-800",
     delivered: "bg-emerald-50 text-emerald-800",
     cancelled: "bg-red-50 text-red-800",
+    refunded: "bg-slate-100 text-slate-700",
   };
 
   return (

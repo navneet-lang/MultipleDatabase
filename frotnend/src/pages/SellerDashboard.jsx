@@ -5,7 +5,8 @@ import { getMyShops } from "../api/shops";
 
 const nextStatus = {
   pending: { label: "Confirm order", value: "confirmed" },
-  confirmed: { label: "Mark as shipped", value: "shipped" },
+  confirmed: { label: "Mark as packed", value: "packed" },
+  packed: { label: "Mark as shipped", value: "shipped" },
   shipped: { label: "Mark delivered", value: "delivered" },
 };
 

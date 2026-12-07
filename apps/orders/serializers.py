@@ -1,6 +1,16 @@
 from rest_framework import serializers
 
-from apps.orders.models import Order, OrderItem
+from apps.orders.models import Order, OrderEvent, OrderItem
+
+
+class OrderEventSerializer(serializers.ModelSerializer):
+    """Timeline entry. Actor ka sirf role dikhate hain, username nahi (privacy)."""
+
+    actor_role = serializers.CharField(source="actor.role", read_only=True, default=None)
+
+    class Meta:
+        model = OrderEvent
+        fields = ["id", "item", "from_status", "to_status", "actor_role", "note", "created_at"]
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -19,6 +29,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
+    events = OrderEventSerializer(many=True, read_only=True)
     username = serializers.CharField(source="user.username", read_only=True)
 
     class Meta:
@@ -30,6 +41,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "total_amount",
             "address",
             "items",
+            "events",
             "created_at",
         ]
 

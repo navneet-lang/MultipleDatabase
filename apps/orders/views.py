@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.cart.models import CartItem
-from apps.orders.models import Order, OrderItem
+from apps.orders.models import Order, OrderEvent, OrderItem
 from apps.orders.serializers import OrderSerializer, SellerOrderItemSerializer
 from apps.orders.tasks import (
     send_order_confirmation_email,
@@ -27,11 +27,15 @@ from apps.products.cache import invalidate_product
 from apps.shops.models import Shop
 from core.mongo import get_mongo_db
 from core.permissions import HasRole
+from apps.orders.state import InvalidTransition, can_transition, change_item_status
 
 logger = logging.getLogger(__name__)
 
-FINAL_ITEM_STATUSES = {"delivered", "cancelled"}
-SELLER_ALLOWED_STATUSES = ["confirmed", "shipped", "delivered", "cancelled"]
+# Ye items ab kisi bhi bulk/admin update mein touch nahi hote.
+# Har single transition ka asli rule apps/orders/state.py ke ALLOWED_TRANSITIONS mein hai.
+FINAL_ITEM_STATUSES = {"delivered", "cancelled", "refunded"}
+# Seller sirf ye statuses set kar sakta hai ("refunded" payment system karega, seller nahi).
+SELLER_ALLOWED_STATUSES = ["confirmed", "packed", "shipped", "delivered", "cancelled"]
 RESTOCKED_ITEM_IDS_FIELD = "_restocked_order_item_ids"
 
 
@@ -138,8 +142,9 @@ class BuyerOrderCancelView(APIView):
                     restock_cancelled_item(db, item)
 
                 for item in items:
-                    item.status = "cancelled"
-                    item.save(update_fields=["status"])
+                    change_item_status(
+                        item, "cancelled", actor=request.user, note="buyer cancelled"
+                    )
                 order.recompute_status()
         except InventoryRestockError as exc:
             return Response({"detail": str(exc)}, status=409)
@@ -185,7 +190,7 @@ class SellerSummaryView(APIView):
             F("price") * F("quantity"),
             output_field=DecimalField(max_digits=14, decimal_places=2),
         )
-        valid = items.exclude(status="cancelled")
+        valid = items.exclude(status__in=["cancelled", "refunded"])
 
         per_shop = (
             valid.values("shop_id")
@@ -322,13 +327,21 @@ class CheckoutView(APIView):
                     address=address,
                 )
                 for item in line_items:
-                    OrderItem.objects.create(
+                    order_item = OrderItem.objects.create(
                         order=order,
                         product_id=item["product_id"],
                         shop_id=item["shop_id"],
                         name=item["name"],
                         price=item["price"],
                         quantity=item["quantity"],
+                    )
+                    # Timeline ka pehla step — "Placed"
+                    OrderEvent.objects.create(
+                        order=order,
+                        item=order_item,
+                        to_status=Order.Status.PENDING,
+                        actor=request.user,
+                        note="order placed",
                     )
                 cart_items.delete()
         except Exception:
@@ -360,7 +373,7 @@ class OrderListView(APIView):
     def get(self, request):
         orders = (
             Order.objects.filter(user=request.user)
-            .prefetch_related("items")
+            .prefetch_related("items", "events__actor")
             .order_by("-created_at")
         )
         return Response(paginate_queryset(request, orders, OrderSerializer))
@@ -412,9 +425,23 @@ class OrderDetailView(APIView):
                 status=400,
             )
 
-        with transaction.atomic():
-            order.items.exclude(status__in=FINAL_ITEM_STATUSES).update(status=new_status)
-            order.recompute_status()
+        # Har item state machine se guzrega (bulk .update() transition check nahi karta).
+        # Ek bhi item galat transition pe ho to poora block rollback — koi half-update nahi.
+        try:
+            with transaction.atomic():
+                items = list(
+                    order.items.select_for_update().exclude(status__in=FINAL_ITEM_STATUSES)
+                )
+                if not items:
+                    return Response(
+                        {"detail": "No active items left to update in this order."},
+                        status=400,
+                    )
+                for item in items:
+                    change_item_status(item, new_status, actor=request.user, note="admin")
+                order.recompute_status()
+        except InvalidTransition as exc:
+            return Response({"detail": str(exc)}, status=400)
 
         try:
             send_order_status_update_email.delay(
@@ -486,23 +513,18 @@ class SellerOrderItemStatusView(APIView):
                         status=400,
                     )
 
-                if item.status in FINAL_ITEM_STATUSES:
+                # Restock se PEHLE check — warna galat cancel pe bhi stock wapas chala jata
+                if not can_transition(item.status, new_status):
                     return Response(
-                        {"detail": f"Item already '{item.status}', it cannot be changed."},
+                        {"detail": f"Item is '{item.status}', it cannot move to '{new_status}'."},
                         status=400,
                     )
 
                 if new_status == "cancelled":
-                    if item.status not in {"pending", "confirmed"}:
-                        return Response(
-                            {"detail": "A shipped order item cannot be cancelled."},
-                            status=400,
-                        )
                     db = get_mongo_db()
                     restock_cancelled_item(db, item)
 
-                item.status = new_status
-                item.save(update_fields=["status"])
+                change_item_status(item, new_status, actor=request.user)
                 item.order.recompute_status()
         except OrderItem.DoesNotExist:
             return Response({"detail": "Order item not found."}, status=404)
