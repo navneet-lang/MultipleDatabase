@@ -5,3 +5,6 @@ __pycache__/
 staticfiles/
 error.txt
 db.sqlite3 
+CLAUDE.MD
+.claude
+
